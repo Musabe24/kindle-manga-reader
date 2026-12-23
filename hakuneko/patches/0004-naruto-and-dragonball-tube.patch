@@ -1,0 +1,103 @@
+--- /dev/null
++++ b/engine/TubePublicReader.mjs
+@@ -0,0 +1,80 @@
++import Connector from './Connector.mjs';
++
++const seriesRoute = /^\/manga\/([a-z0-9-]+)$/;
++const chapterRoute = /^\/manga\/([a-z0-9-]+)\/\d+(?:[.-]\d+)?\/1$/;
++const excluded = new Set(['artbook', 'arbooks', 'databook', 'light-novel']);
++
++export default class TubePublicReader extends Connector {
++    constructor(id, label, url) {
++        super();
++        this.id = id;
++        this.label = label;
++        this.tags = ['manga', 'german'];
++        this.url = url;
++    }
++
++    _sameSite(value) {
++        if (typeof value !== 'string' || !value) return null;
++        try {
++            const url = new URL(value, this.url);
++            return url.origin === this.url && !url.username && !url.password ? url : null;
++        } catch { return null; }
++    }
++
++    async _publicData(url) {
++        const scripts = await this.fetchDOM(new Request(url, this.requestOptions), 'script:not([src])');
++        for (const script of scripts) {
++            const match = /^\s*window\.__data\s*=\s*(\{[\s\S]*\})\s*;?\s*$/.exec(script.textContent);
++            if (match) return JSON.parse(match[1]);
++        }
++        throw new Error('Die Quelle liefert keine oeffentlichen Lesedaten.');
++    }
++
++    async _getMangas() {
++        const links = await this.fetchDOM(new Request(this.url, this.requestOptions), 'a.dropdown-item[href]');
++        const series = new Map();
++        for (const anchor of links) {
++            const link = this._sameSite(anchor.getAttribute('href'));
++            const match = seriesRoute.exec(link?.pathname || '');
++            const title = anchor.textContent.trim().replace(/\s+/g, ' ');
++            if (match && title && !excluded.has(match[1])) series.set(link.pathname, { id: link.pathname, title });
++        }
++        if (!series.size) throw new Error('Kein oeffentlicher Manga-Katalog gefunden.');
++        return [...series.values()];
++    }
++
++    async _getChapters(manga) {
++        const url = this._sameSite(manga.id);
++        const series = seriesRoute.exec(url?.pathname || '');
++        if (!series) throw new Error('Ungueltige Manga-Adresse.');
++        const data = await this._publicData(url);
++        if (data.options?.isChapter !== true || data.category?.type !== 'manga' || !Array.isArray(data.entries))
++            throw new Error('Die Quelle liefert keine gueltige Manga-Kapitelliste.');
++        const chapters = new Map();
++        for (const entry of data.entries) {
++            if (entry?.is_available !== true || entry.lang !== 'ger' ||
++                !Number.isFinite(entry.number) || !Number.isSafeInteger(entry.pages) || entry.pages < 1) continue;
++            const link = this._sameSite(entry.href);
++            if (chapterRoute.exec(link?.pathname || '')?.[1] !== series[1]) continue;
++            const name = typeof entry.name === 'string' ? entry.name.trim() : '';
++            const title = String(entry.number) + (name ? ' - ' + name : '');
++            chapters.set(link.pathname, { id: link.pathname, title, language: 'de' });
++        }
++        return [...chapters.values()];
++    }
++
++    async _getPages(chapter) {
++        const uri = this._sameSite(chapter.id);
++        const match = chapterRoute.exec(uri?.pathname || '');
++        if (!match) throw new Error('Ungueltige Kapitel-Adresse.');
++        const pages = (await this._publicData(uri)).chapter?.pages;
++        if (!Array.isArray(pages) || !pages.length) throw new Error('Dieses Kapitel liefert keine oeffentlichen Seiten.');
++        return pages.map(page => {
++            const image = this._sameSite(page?.url);
++            if (!image?.pathname.startsWith('/upload/manga/' + match[1] + '/') ||
++                !/\.(?:png|jpe?g|webp)$/i.test(image.pathname))
++                throw new Error('Die Quelle liefert eine unerwartete Bildadresse.');
++            return image.href;
++        });
++    }
++}
+--- /dev/null
++++ b/connectors/DragonBallTube.mjs
+@@ -0,0 +1,7 @@
++import TubePublicReader from '../engine/TubePublicReader.mjs';
++
++export default class DragonBallTube extends TubePublicReader {
++    constructor() {
++        super('dragonballtube', 'DragonBall-Tube', 'https://dragonball-tube.com');
++    }
++}
+--- /dev/null
++++ b/connectors/NarutoTube.mjs
+@@ -0,0 +1,7 @@
++import TubePublicReader from '../engine/TubePublicReader.mjs';
++
++export default class NarutoTube extends TubePublicReader {
++    constructor() {
++        super('narutotube', 'Naruto-Tube', 'https://boruto.tube');
++    }
++}

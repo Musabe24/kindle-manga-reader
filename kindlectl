@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project=$(cd -- "$(dirname -- "$0")" && pwd)
+state=${XDG_STATE_HOME:-$HOME/.local/state}/kindlectl
+identity=$state/kindle_ed25519
+address=192.168.15.244
+host_address=192.168.15.201
+profile=kindlectl-usb
+wifi_port=22222
+wifi_path="$state/wifi-address"
+transport=auto
+if [[ ${1:-} == --usb || ${1:-} == --wifi ]]; then
+    transport=${1#--}
+    shift
+fi
+valid_wifi_address() {
+    python3 - "$1" <<'PYIP'
+import ipaddress, sys
+try:
+    ip = ipaddress.IPv4Address(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if any(ip in ipaddress.IPv4Network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')) else 1)
+PYIP
+}
+
+
+usage() {
+    printf 'Aufruf: %s [--usb|--wifi] connect|wifi-connect KINDLE-IP|deploy|start|stop|logs|push PDF [ZIELPFAD]\n' "$0"
+}
+remote() {
+    if [[ $transport == wifi || ( $transport == auto && -s $wifi_path ) ]]; then
+        local wifi_address
+        wifi_address=$(cat "$wifi_path") || return
+        wifi_remote "$wifi_address" "$@"
+        return
+    fi
+    ssh -T -i "$identity" -b "$host_address" -o BatchMode=yes -o IdentitiesOnly=yes \
+        -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+        -o "UserKnownHostsFile=$state/known_hosts" "root@$address" "$@"
+}
+wifi_remote() {
+    local target=$1
+    shift
+    valid_wifi_address "$target" || { echo 'Private Kindle-WLAN-Adresse erforderlich.' >&2; return 2; }
+    # Reuse the already verified USB host key, not trust-on-first-use over WLAN.
+    ssh -T -i "$identity" -p "$wifi_port" -o BatchMode=yes -o IdentitiesOnly=yes         -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o "HostKeyAlias=$address"         -o "UserKnownHostsFile=$state/known_hosts" "root@$target" "$@"
+}
+usb_interface() {
+    local path properties
+    local -a candidates=()
+    for path in /sys/class/net/*; do
+        properties=$(udevadm info -q property -p "$(realpath "$path")" 2>/dev/null) || continue
+        if grep -xq 'ID_VENDOR_ID=1949' <<<"$properties"; then
+            candidates+=("${path##*/}")
+        elif grep -xq 'ID_VENDOR_ID=0525' <<<"$properties" &&
+             grep -xq 'ID_MODEL_ID=a4a2' <<<"$properties"; then
+            candidates+=("${path##*/}")
+        fi
+    done
+    if [[ ${#candidates[@]} == 1 ]]; then
+        printf '%s\n' "${candidates[0]}"
+    else
+        printf 'Erwartet wurde ein Kindle-USB-Netzwerkadapter, gefunden: %s.\n' "${#candidates[@]}" >&2
+        return 1
+    fi
+}
+
+case "${1:-}" in
+    connect)
+        [[ $# == 1 ]] || { usage >&2; exit 2; }
+        interface=$(usb_interface)
+        if ! nmcli -g connection.id connection show "$profile" >/dev/null 2>&1; then
+            nmcli connection add type ethernet con-name "$profile" ifname "$interface" \
+                ipv4.method manual ipv4.addresses "$host_address/24" ipv4.never-default yes \
+                ipv6.method disabled connection.autoconnect no
+        fi
+        if [[ $(nmcli -g connection.interface-name connection show "$profile") != "$interface" ]]; then
+            nmcli connection modify "$profile" connection.interface-name "$interface"
+        fi
+        nmcli --wait 10 connection up "$profile" ifname "$interface"
+        transport=usb
+        remote ping
+        rm -f "$wifi_path"
+        ;;
+    wifi-connect)
+        [[ $# == 2 ]] || { usage >&2; exit 2; }
+        wifi_remote "$2" ping
+        (umask 077; printf '%s\n' "$2" >"$wifi_path")
+        ;;
+    deploy)
+        [[ $# == 1 ]] || { usage >&2; exit 2; }
+        test -f "$project/build/dist/manga-reader"
+        bundle=$(mktemp -d)
+        trap 'rm -rf -- "$bundle"' EXIT
+        cp "$project/extensions/kindlemanga/"{config.xml,menu.json,start.sh} "$bundle/"
+        cp -R "$project/build/dist" "$bundle/runtime"
+        tar -C "$bundle" -cf - config.xml menu.json start.sh runtime | remote deploy
+        ;;
+    push)
+        [[ $# == 2 || $# == 3 ]] || { usage >&2; exit 2; }
+        file=$2
+        test -f "$file"
+        destination=${3:-${file##*/}}
+        [[ $destination != *$'\n'* && $destination != *$'\r'* ]]
+        size=$(wc -c <"$file")
+        { printf '%s\n%s\n' "$destination" "$size"; cat -- "$file"; } | remote push
+        ;;
+    start|stop|logs)
+        [[ $# == 1 ]] || { usage >&2; exit 2; }
+        remote "$1"
+        ;;
+    *) usage; exit 2 ;;
+esac

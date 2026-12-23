@@ -1,0 +1,145 @@
+--- a/connectors/MangaKatana.mjs
++++ b/connectors/MangaKatana.mjs
+@@ -4 +4,2 @@
+-export default class MangaKatana extends Connector {
++const titlePath = /^\/manga\/[a-z0-9-]+\.\d+$/i;
++const chapterPath = /^\/manga\/[a-z0-9-]+\.\d+\/c[\d.]+$/i;
+@@ -5,0 +7 @@
++export default class MangaKatana extends Connector {
+@@ -8,3 +10,3 @@
+-        super.id = 'mangakatana';
+-        super.label = 'MangaKatana';
+-        this.tags = [ 'manga', 'english' ];
++        this.id = 'mangakatana';
++        this.label = 'MangaKatana';
++        this.tags = ['manga', 'english'];
+@@ -12,11 +13,0 @@
+-        this.queryPages = '#imgs .wrap_img img[data-src]';
+-        this.config = {
+-            throttle: {
+-                label: 'Manga list Throttle [ms]',
+-                description: 'Enter the timespan in [ms] to delay consecutive requests to the website for Manga list fetching',
+-                input: 'numeric',
+-                min: 100,
+-                max: 10000,
+-                value: 1000
+-            }
+-        };
+@@ -25,4 +16,6 @@
+-    async _getMangaFromURI(uri) {
+-        const request = new Request(uri, this.requestOptions);
+-        const data = await this.fetchDOM(request, 'meta[property="og:title"]');
+-        return new Manga(this, uri.pathname, data[0].content.trim());
++    _link(input, route) {
++        if (!input) return null;
++        try {
++            const url = new URL(input, this.url);
++            return url.origin === this.url && !url.username && !url.password && route.test(url.pathname) ? url : null;
++        } catch { return null; }
+@@ -31,12 +24,5 @@
+-    async _getMangas() {
+-        let mangaList = [];
+-        const uri = new URL('/manga', this.url);
+-        const request = new Request(uri, this.requestOptions);
+-        const data = await this.fetchDOM(request, 'div#book_list ul.uk-pagination li:nth-last-of-type(2) a');
+-        let pageCount = parseInt(data[0].href.match(/\/(\d+)$/)[1]);
+-        for(let page = 1; page <= pageCount; page++) {
+-            let mangas = await this._getMangasFromPage(page);
+-            await this.wait(this.config.throttle.value);
+-            mangaList.push(...mangas);
+-        }
+-        return mangaList;
++    _dom(uri, selector) { return this.fetchDOM(new Request(uri, this.requestOptions), selector); }
++
++    async _getMangaFromURI(uri) {
++        const [meta] = await this._dom(uri, 'meta[property="og:title"]');
++        return new Manga(this, uri.pathname, meta.getAttribute('content').trim());
+@@ -45,10 +31,24 @@
+-    async _getMangasFromPage(page) {
+-        const uri = new URL('/manga/page/' + page + '?filter=1', this.url);
+-        const request = new Request(uri, this.requestOptions);
+-        const data = await this.fetchDOM(request, 'div#book_list div.item div.text h3.title a');
+-        return data.map(element => {
+-            return {
+-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+-                title: element.text.trim()
+-            };
+-        });
++    _getMangas() { return this._searchPublicMangas(''); }
++
++    async _searchPublicMangas(query) {
++        const url = new URL(query.trim() ? '/' : '/manga', this.url);
++        if (query.trim()) {
++            url.searchParams.set('search', query.trim());
++            url.searchParams.set('search_by', 'm_name');
++        }
++        const doc = await this._dom(url);
++        const anchors = doc.querySelectorAll('#book_list .item h3 a[href], #book_list .item .title a[href]');
++        const rows = new Map();
++        for (const anchor of anchors) {
++            const link = this._link(anchor.getAttribute('href'), titlePath);
++            const title = anchor.textContent.trim();
++            if (link && title) rows.set(link.pathname, { id: link.pathname, title });
++        }
++        if (!rows.size) {
++            // A single exact result redirects to its public series page.
++            const canonical = doc.querySelector('link[rel="canonical"]');
++            const direct = this._link(canonical?.getAttribute('href'), titlePath);
++            const title = doc.querySelector('#single_book h1')?.textContent.trim();
++            if (direct && title) rows.set(direct.pathname, { id: direct.pathname, title });
++        }
++        return [...rows.values()];
+@@ -58,9 +58,10 @@
+-        const uri = new URL(manga.id, this.url);
+-        const request = new Request(uri, this.requestOptions);
+-        const data = await this.fetchDOM(request, 'div.chapters table tbody tr td div.chapter a');
+-        return data.map(element => {
+-            return {
+-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+-                title: element.text.trim()
+-            };
+-        });
++        const title = this._link(manga.id, titlePath);
++        if (!title) throw new Error('Ungueltige MangaKatana-Titeladresse.');
++        const data = await this._dom(title, '#ch_tab .chapter a[href], .chapters table .chapter a[href]');
++        const chapters = new Map();
++        for (const a of data) {
++            const link = this._link(a.getAttribute('href'), chapterPath);
++            if (link?.pathname.startsWith(title.pathname + '/') && a.textContent.trim())
++                chapters.set(link.pathname, { id: link.pathname, title: a.textContent.trim(), language: 'en' });
++        }
++        return [...chapters.values()];
+@@ -70,9 +71,15 @@
+-        const script = `
+-            new Promise((resolve, reject) => {
+-                setTimeout(() => {
+-                    try {
+-                        resolve([ ...document.querySelectorAll('${this.queryPages}') ].map(element => element.dataset.src));
+-                    } catch(error) {
+-                        reject(error);
+-                    }
+-                }, 2500);
++        const uri = this._link(chapter.id, chapterPath);
++        if (!uri) throw new Error('Ungueltige MangaKatana-Kapiteladresse.');
++        const scripts = await this._dom(uri, 'script:not([src])');
++        for (const script of scripts) {
++            // Read the same literal URLs supplied to the public reader as-is.
++            // Never generate, decode, modify or refresh the site's opaque route tokens.
++            const match = /\bvar\s+thzq\s*=\s*\[\s*((?:'https:\/\/[^'\\\r\n]+'\s*,\s*)*'https:\/\/[^'\\\r\n]+'\s*,?)\s*\]\s*;/.exec(script.textContent);
++            if (!match) continue;
++            const images = [...match[1].matchAll(/'([^']+)'/g)].map(([, value]) => {
++                const url = new URL(value);
++                if (url.protocol !== 'https:' || !/^i\d+\.mangakatana\.com$/.test(url.hostname) ||
++                    url.username || url.password || url.port || !url.pathname.startsWith('/token/') ||
++                    !/\.(?:png|jpe?g|webp)$/i.test(url.pathname))
++                    throw new Error('Unerwartete MangaKatana-Bildadresse.');
++                return url.href;
+@@ -80,5 +87,3 @@
+-        `;
+-        const uri = new URL(chapter.id, this.url);
+-        const request = new Request(uri, this.requestOptions);
+-        const data = await Engine.Request.fetchUI(request, script);
+-        return data.map(link => this.createConnectorURI(link));
++            if (images.length) return images;
++        }
++        throw new Error('Keine oeffentlichen MangaKatana-Seiten gefunden.');

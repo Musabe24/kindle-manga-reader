@@ -1,0 +1,2 @@
+# Preserve patch byte content, including upstream CRLF context.
+hakuneko/patches/*.patch -text whitespace=cr-at-eol

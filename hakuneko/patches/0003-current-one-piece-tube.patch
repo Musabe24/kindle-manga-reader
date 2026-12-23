@@ -1,0 +1,72 @@
+--- a/connectors/OnePieceTube.mjs
++++ b/connectors/OnePieceTube.mjs
+@@ -1 +1 @@
+-import Connector from "../engine/Connector.mjs";
++import Connector from '../engine/Connector.mjs';
+@@ -6,2 +6,2 @@
+-        super.id = 'onepiecetube';
+-        super.label = 'One Piece Tube';
++        this.id = 'onepiecetube';
++        this.label = 'One Piece Tube';
+@@ -9 +9 @@
+-        this.url = 'http://onepiece-tube.com';
++        this.url = 'https://onepiece.tube';
+@@ -13,6 +13 @@
+-        return [
+-            {
+-                id: 'onepiece',
+-                title: 'One Piece'
+-            }
+-        ];
++        return [{ id: 'onepiece', title: 'One Piece' }];
+@@ -21,4 +16,8 @@
+-    // eslint-disable-next-line no-unused-vars
+-    async _getChapters(manga) {
+-        let request = new Request(`${this.url}/kapitel-mangaliste#oben`, this.requestOptions);
+-        let data = await this.fetchDOM(request, 'div.sagatable table.list tbody tr');
++    async _publicReaderData(uri) {
++        const scripts = await this.fetchDOM(uri, 'script:not([src])');
++        for (const script of scripts) {
++            const match = /^\s*window\.__data\s*=\s*(\{[\s\S]*\})\s*;?\s*$/.exec(script.textContent);
++            if (match) return JSON.parse(match[1]);
++        }
++        throw new Error('One Piece Tube liefert keine oeffentlichen Lesedaten.');
++    }
+@@ -26,7 +25,8 @@
+-        return data.filter(e => e.rowIndex !== 0).map(element => {
+-            let number = element.cells[0].innerText;
+-            let title = element.cells[1].innerText;
+-            return {
+-                id: `kapitel/${number}`,
+-                title: `${number} - ${title}`
+-            };
++    async _getChapters() {
++        const data = await this._publicReaderData(new URL('/manga/kapitel-mangaliste', this.url));
++        if (!Array.isArray(data.entries)) throw new Error('Keine gueltige One-Piece-Kapitelliste.');
++        return data.entries.flatMap(entry => {
++            if (entry?.is_available !== true || entry.lang !== 'ger' || typeof entry.href !== 'string') return [];
++            const link = new URL(entry.href, this.url);
++            if (link.origin !== this.url || !/^\/manga\/kapitel\/\d+\/1$/.test(link.pathname)) return [];
++            return [{ id: link.pathname, title: String(entry.number) + ' - ' + String(entry.name || ''), language: 'de' }];
+@@ -37,9 +37,12 @@
+-        let request = new Request(`${this.url}/${chapter.id}/1`, this.requestOptions);
+-        let data = await this.fetchDOM(request, 'td#tablecontrols a');
+-        return data.map(d => this.createConnectorURI(this.getAbsolutePath(d.pathname, request.url)));
+-    }
+-
+-    async _handleConnectorURI(payload) {
+-        let request = new Request(new URL(payload, this.url), this.requestOptions);
+-        let data = await this.fetchDOM(request, '#p');
+-        return super._handleConnectorURI(this.getAbsolutePath(data[0].src, request.url));
++        const uri = new URL(chapter.id, this.url);
++        if (uri.origin !== this.url || !/^\/manga\/kapitel\/\d+\/1$/.test(uri.pathname))
++            throw new Error('Ungueltige One-Piece-Kapiteladresse.');
++        const pages = (await this._publicReaderData(uri)).chapter?.pages;
++        if (!Array.isArray(pages) || !pages.length) throw new Error('Dieses Kapitel liefert keine oeffentlichen Seiten.');
++        return pages.map(page => {
++            if (typeof page?.url !== 'string') throw new Error('Ungueltige One-Piece-Seitenadresse.');
++            const image = new URL(page.url, uri);
++            if (image.origin !== this.url || image.username || image.password)
++                throw new Error('Unerwartete One-Piece-Bildquelle.');
++            return image.href;
++        });

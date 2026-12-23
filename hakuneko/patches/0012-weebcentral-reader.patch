@@ -1,0 +1,136 @@
+--- a/connectors/WeebCentral.mjs
++++ b/connectors/WeebCentral.mjs
+@@ -4 +4,3 @@
+-export default class WeebCentral extends Connector {
++const seriesRoute = /^\/series\/([A-Z0-9]{26})(?:\/[^/]+)?\/?$/;
++const chapterRoute = /^\/chapters\/[A-Z0-9]{26}\/?$/;
++const imageOrigins = new Set(['https://scans-hot.planeptune.us', 'https://scans.lastation.us', 'https://weebcentral.com']);
+@@ -5,0 +8 @@
++export default class WeebCentral extends Connector {
+@@ -8,3 +11,3 @@
+-        super.id = 'weebcentral';
+-        super.label = 'Weeb Central';
+-        this.tags = [ 'manga', 'manhua', 'manhwa', 'english' ];
++        this.id = 'weebcentral';
++        this.label = 'Weeb Central';
++        this.tags = ['manga', 'manhua', 'manhwa', 'english'];
+@@ -14,0 +18,8 @@
++    _url(value) {
++        if (typeof value !== 'string' || !value) return null;
++        try {
++            const url = new URL(value, this.url);
++            return url.origin === this.url && !url.username && !url.password ? url : null;
++        } catch { return null; }
++    }
++
+@@ -16,3 +27,6 @@
+-        const request = new Request(uri, this.requestOptions);
+-        const [ title ] = await this.fetchDOM(request, 'meta[property="og:title"]');
+-        return new Manga(this, uri.pathname, title.content.split('|').shift().trim());
++        if (uri.origin !== this.url || !seriesRoute.test(uri.pathname))
++            throw new Error('Ungueltige Weeb-Central-Serie.');
++        const [title] = await this.fetchDOM(new Request(uri, this.requestOptions), 'meta[property="og:title"]');
++        const name = title?.getAttribute('content')?.split('|')?.[0]?.trim();
++        if (!name) throw new Error('Weeb Central liefert keinen Titel.');
++        return new Manga(this, uri.pathname, name);
+@@ -21,7 +35,2 @@
+-    async _getMangas() {
+-        const mangaList = [];
+-        for (let page = 0, run = true; run; page++) {
+-            const mangas = await this._getMangasFromPage(page);
+-            mangas.length > 0 ? mangaList.push(...mangas) : run = false;
+-        }
+-        return mangaList;
++    _getMangas() {
++        return this._searchPublicMangas('');
+@@ -30 +39,2 @@
+-    async _getMangasFromPage(page) {
++    async _searchPublicMangas(query) {
++        const results = new Map();
+@@ -32,11 +42,18 @@
+-        let offset = page * limit;
+-
+-        const uri = new URL(`/search/data?display_mode=Minimal+Display&limit=${limit}&offset=${offset}`, this.url);
+-        const request = new Request(uri, this.requestOptions);
+-        const data = await this.fetchDOM(request, 'article > a.link');
+-        return data.map(element => {
+-            return {
+-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+-                title: element.text.trim()
+-            };
+-        });
++        // The site search spans the whole catalogue. A bounded list is
++        // enough for a query; opening the source alone shows a browse sample.
++        for (let page = 0; page < 3; page++) {
++            const uri = new URL('/search/data', this.url);
++            uri.search = new URLSearchParams({ display_mode: 'Minimal Display', limit, offset: page * limit });
++            if (query.trim()) uri.searchParams.set('text', query.trim());
++            const data = await this.fetchDOM(new Request(uri, this.requestOptions), 'article > a.link, button[hx-get]');
++            for (const element of data) {
++                if (element.localName !== 'a') continue;
++                const link = this._url(element.getAttribute('href'));
++                const series = seriesRoute.exec(link?.pathname || '');
++                const title = element.querySelector('h2')?.textContent?.trim() || element.textContent.trim();
++                if (series && title) results.set(series[1], { id: link.pathname, title });
++            }
++            if (!data.some(element => element.localName === 'button' &&
++                this._url(element.getAttribute('hx-get'))?.pathname === '/search/data')) break;
++        }
++        return [...results.values()];
+@@ -46,10 +63,9 @@
+-        const serieId = manga.id.match(/(\/series\/[^/]+)\//)[1];
+-        const uri = new URL(`${serieId}/full-chapter-list`, this.url);
+-        const request = new Request(uri, this.requestOptions);
+-        const data = await this.fetchDOM(request, 'a[href*="/chapters/"]');
+-        return data.map(element => {
+-            return {
+-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+-                title: element.querySelector('span.grow span').textContent.trim(),
+-                language: ''
+-            };
++        const series = seriesRoute.exec(this._url(manga.id)?.pathname || '');
++        if (!series) throw new Error('Ungueltige Weeb-Central-Serie.');
++        const uri = new URL('/series/' + series[1] + '/full-chapter-list', this.url);
++        const data = await this.fetchDOM(new Request(uri, this.requestOptions), 'a[href*="/chapters/"]');
++        return data.flatMap(element => {
++            const link = this._url(element.getAttribute('href'));
++            const title = element.querySelector('span.grow > span')?.textContent?.trim();
++            return link && chapterRoute.test(link.pathname) && title ?
++                [{ id: link.pathname, title, language: 'en' }] : [];
+@@ -60,17 +76,19 @@
+-        const uri = new URL(chapter.id, this.url);
+-        const request = new Request(uri, this.requestOptions);
+-
+-        const pageScript = `
+-            new Promise((resolve, reject) => {
+-                setTimeout(() => {
+-                    try {
+-                        resolve([...document.querySelectorAll('main section img[alt*="Page"]:not([x-show])')].map(img => img.src));
+-                    } catch(error) {
+-                        reject(error);
+-                    }
+-                }, 2500);
+-            });
+-        `;
+-
+-        const data = await Engine.Request.fetchUI(request, pageScript);
+-        return data.map(element => this.createConnectorURI(this.getAbsolutePath(element, request.url)));
++        const path = this._url(chapter.id)?.pathname;
++        if (!path || !chapterRoute.test(path)) throw new Error('Ungueltige Weeb-Central-Kapiteladresse.');
++        // Same public fragment loaded by the site's Long Strip reader.
++        const uri = new URL(path.replace(/\/$/, '') + '/images', this.url);
++        uri.search = new URLSearchParams({ is_prev: 'False', reading_style: 'long_strip', current_page: '1' });
++        const data = await this.fetchDOM(new Request(uri, this.requestOptions), '#chapter-images source[alt^="Page "], #chapter-images img[alt^="Page "]');
++        const pages = new Map();
++        for (const element of data) {
++            const n = /^Page (\d+)$/.exec(element.getAttribute('alt') || '')?.[1];
++            const src = element.getAttribute('src');
++            if (!src || !n) continue;
++            const image = new URL(src, this.url);
++            if (!imageOrigins.has(image.origin) || image.username || image.password ||
++                !/\.(?:png|jpe?g|webp|avif)$/i.test(image.pathname) || !image.pathname.startsWith('/manga/'))
++                throw new Error('Weeb Central liefert eine unerwartete Bildadresse.');
++            if (!pages.has(Number(n))) pages.set(Number(n), image.href);
++        }
++        if (!pages.size) throw new Error('Weeb Central liefert keine oeffentlichen Seiten.');
++        return [...pages.entries()].sort(([a], [b]) => a - b).map(([, image]) => image);

@@ -1,0 +1,118 @@
+--- /dev/null
++++ b/connectors/Atsumaru.mjs
+@@ -0,0 +1,115 @@
++import Connector from '../engine/Connector.mjs';
++import Manga from '../engine/Manga.mjs';
++
++const itemId = /^[a-z0-9_-]{1,80}$/i;
++const cdn = 'https://cdn.atsu.moe';
++
++export default class Atsumaru extends Connector {
++    constructor() {
++        super();
++        this.id = 'atsumaru';
++        this.label = 'Atsumaru';
++        this.url = 'https://atsu.moe';
++        this.tags = ['manga', 'manhwa', 'manhua', 'english'];
++    }
++
++    async _json(path, values) {
++        const uri = new URL(path, this.url);
++        uri.search = new URLSearchParams(values).toString();
++        const response = await fetch(new Request(uri, this.requestOptions));
++        if (!response.ok) throw new Error('Atsumaru meldet HTTP ' + response.status + '.');
++        return response.json();
++    }
++
++    _image(value, folder) {
++        if (typeof value !== 'string' || !value) return null;
++        try {
++            const url = new URL(value, cdn + '/static/');
++            if (url.origin === cdn && !url.username && !url.password &&
++                url.pathname.startsWith('/static/' + folder + '/') &&
++                /\.(?:png|jpe?g|webp|avif)$/i.test(url.pathname))
++                return url.href;
++        } catch { /* Invalid public image URL. */ }
++        return null;
++    }
++
++    async _searchPublicMangas(query) {
++        const titles = new Map();
++        const size = 48;
++        // Bound each browse/search to two result pages; a specific title
++        // search goes back to the site's catalogue, not to the browse sample.
++        for (let page = 1; page <= 2; page++) {
++            const data = await this._json('/collections/manga/documents/search', {
++                q: query.trim() || '*',
++                query_by: 'title,englishTitle,otherNames',
++                filter_by: 'medium:=Comic && hidden:=false && isAdult:=false',
++                include_fields: 'id,title,englishTitle,poster,medium,type,isAdult,hidden,chapterCount',
++                page, per_page: size,
++            });
++            if (!Array.isArray(data.hits)) throw new Error('Atsumaru liefert keine oeffentliche Titelliste.');
++            for (const { document: item } of data.hits) {
++                if (!item || item.medium !== 'Comic' || item.hidden !== false || item.isAdult !== false ||
++                    typeof item.id !== 'string' || !itemId.test(item.id) || !Number.isSafeInteger(item.chapterCount) ||
++                    item.chapterCount < 1) continue;
++                const title = item.englishTitle || item.title;
++                if (typeof title === 'string' && title.trim())
++                    titles.set(item.id, { id: item.id, title: title.trim(), cover: this._image(item.poster, 'posters') });
++            }
++            if (data.hits.length < size || page * size >= data.found) break;
++        }
++        return [...titles.values()];
++    }
++
++    _getMangas() {
++        return this._searchPublicMangas('');
++    }
++
++    async _getMangaFromURI(uri) {
++        const id = /^\/manga\/([^/]+)$/.exec(uri.pathname)?.[1];
++        if (uri.origin !== this.url || !id || !itemId.test(id)) throw new Error('Ungueltige Manga-Adresse.');
++        const [title] = await this.fetchDOM(new Request(uri, this.requestOptions), 'meta[property="og:title"]');
++        const label = title?.getAttribute('content');
++        if (!label) throw new Error('Atsumaru liefert keinen Manga-Titel.');
++        return new Manga(this, id, label);
++    }
++
++    async _getChapters(manga) {
++        if (typeof manga.id !== 'string' || !itemId.test(manga.id)) throw new Error('Ungueltige Atsumaru-Serie.');
++        const data = await this._json('/api/manga/allChapters', { mangaId: manga.id });
++        if (!Array.isArray(data.chapters)) throw new Error('Atsumaru liefert keine Kapitelliste.');
++        const chapters = new Map();
++        for (const item of data.chapters) {
++            if (typeof item?.id !== 'string' || !itemId.test(item.id) ||
++                typeof item.title !== 'string' || !item.title.trim() ||
++                !Number.isSafeInteger(item.pageCount) || item.pageCount < 1) continue;
++            chapters.set(item.id, item);
++        }
++        const sorted = [...chapters.values()].sort((a, b) =>
++            (Number.isFinite(b.number) ? b.number : 0) - (Number.isFinite(a.number) ? a.number : 0) ||
++            (Number.isFinite(b.index) ? b.index : 0) - (Number.isFinite(a.index) ? a.index : 0));
++        const titles = new Map();
++        for (const item of sorted) titles.set(item.title, 1 + (titles.get(item.title) || 0));
++        return sorted.map(item => ({
++            id: manga.id + '/' + item.id,
++            title: item.title + (titles.get(item.title) > 1 ? ' [' + item.id + ']' : ''),
++        }));
++    }
++
++    async _getPages(chapter) {
++        const [mangaId, chapterId, extra] = chapter.id.split('/');
++        if (extra !== undefined || !itemId.test(mangaId) || !chapterId || !itemId.test(chapterId))
++            throw new Error('Ungueltige Atsumaru-Kapiteladresse.');
++        const data = (await this._json('/api/read/chapter', { mangaId, chapterId })).readChapter;
++        if (data?.id !== chapterId || !Array.isArray(data.pages) || !data.pages.length)
++            throw new Error('Atsumaru liefert keine oeffentlichen Kapitelbilder.');
++        const images = new Map();
++        for (const page of data.pages) {
++            const url = this._image(page?.image, 'pages');
++            if (!url || !url.includes('/' + chapterId + '/') ||
++                !Number.isSafeInteger(page.number) || page.number < 0 || images.has(page.number))
++                throw new Error('Atsumaru liefert eine unerwartete Seitenadresse.');
++            images.set(page.number, url);
++        }
++        return [...images.entries()].sort(([a], [b]) => a - b).map(([, image]) => image);
++    }
++}

@@ -1,0 +1,16 @@
+{
+    "items": [
+        {
+            "name": "Kindle Manga Reader",
+            "action": "/bin/sh",
+            "params": "/mnt/us/extensions/kindlemanga/start.sh",
+            "status": false
+        },
+        {
+            "name": "HakuNeko Suche",
+            "action": "/bin/sh",
+            "params": "/mnt/us/extensions/kindlemanga/start.sh hakuneko",
+            "status": false
+        }
+    ]
+}

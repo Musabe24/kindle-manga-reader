@@ -1,0 +1,33 @@
+--- a/connectors/LineWebtoonDE.mjs
++++ b/connectors/LineWebtoonDE.mjs
+@@ -11,0 +12,18 @@
++    // Public German genre directory. This is metadata only; no viewer,
++    // login, paywall or access-control behavior is changed.
++    async _getMangas() {
++        const uri = new URL(this.url + '/genres');
++        const entries = await this.fetchDOM(uri, 'a._genre_title_a[href]');
++        const titles = new Map();
++        for (const entry of entries) {
++            const link = new URL(entry.href, uri);
++            if (link.origin !== uri.origin || !/^\/de\/[^/]+\/[^/]+\/list$/.test(link.pathname)) continue;
++            const number = link.searchParams.get('title_no');
++            const title = entry.querySelector('strong.title')?.textContent.trim();
++            if (!number || !title) continue;
++            const cover = entry.querySelector('source[src]')?.src;
++            titles.set(number, { id: link.pathname + link.search, title, cover });
++        }
++        if (!titles.size) throw new Error('Der oeffentliche WEBTOON-Katalog hat keine Titel geliefert.');
++        return [...titles.values()];
++    }
+--- a/connectors/templates/LineWebtoon.mjs
++++ b/connectors/templates/LineWebtoon.mjs
+@@ -49 +49 @@
+-        let data = await this.fetchDOM(request, 'div.detail_body div.detail_lst ul li > a');
++        let data = await this.fetchDOM(request, 'div.detail_body div.detail_lst ul li > a, div.detail_body a.detail_list_link[href]');
+@@ -53 +53,2 @@
+-            title += element.querySelector('span.subj span').textContent.trim();
++            title += element.querySelector('span.subj span')?.textContent.trim() || '';
++            if (!title.trim()) return null;
+@@ -59 +60 @@
+-        });
++        }).filter(Boolean);

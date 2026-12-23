@@ -1,0 +1,109 @@
+--- /dev/null
++++ b/connectors/XComic.mjs
+@@ -0,0 +1,106 @@
++import Connector from '../engine/Connector.mjs';
++
++const titlePath = /^\/title\/[a-z0-9]+$/;
++const sourcePath = /^\/source\/[a-z0-9]+$/;
++const chapterPath = /^\/chapter\/[a-z0-9]+$/;
++const imageHost = /^i\d+\.img\d+\.org$/;
++
++export default class XComic extends Connector {
++    constructor() {
++        super();
++        this.id = 'xcomic';
++        this.label = 'XComic';
++        this.tags = ['manga', 'webtoon', 'multi-lingual'];
++        this.url = 'https://xcomic.me';
++    }
++
++    _link(input, route) {
++        if (!input) return null;
++        try {
++            const url = new URL(input, this.url);
++            return url.origin === this.url && !url.username && !url.password && route.test(url.pathname) ? url : null;
++        } catch { return null; }
++    }
++
++    _dom(uri, selector) { return this.fetchDOM(new Request(uri, this.requestOptions), selector); }
++
++    _getMangas() { return this._searchPublicMangas(''); }
++
++    async _searchPublicMangas(query) {
++        const url = new URL('/search', this.url);
++        if (query.trim()) url.searchParams.set('word', query.trim());
++        const links = await this._dom(url, 'a[href^="/title/"]');
++        const seen = new Map();
++        for (const anchor of links) {
++            const link = this._link(anchor.getAttribute('href'), titlePath);
++            const cover = anchor.querySelector('img, source');
++            const title = anchor.textContent.trim().replace(/\s+/g, ' ') || cover?.getAttribute('alt')?.trim();
++            const picture = this._link(cover?.getAttribute('src'), /^\/_f\/.+\.(?:png|jpe?g|webp)$/i);
++            if (link && title && !seen.has(link.pathname))
++                seen.set(link.pathname, { id: link.pathname, title, cover: picture?.href });
++        }
++        return [...seen.values()];
++    }
++
++    async _getChapters(manga) {
++        const title = this._link(manga.id, titlePath);
++        if (!title) throw new Error('Ungueltige XComic-Titeladresse.');
++        const editions = await this._dom(title, 'a[href^="/source/"]');
++        const edition = editions.map(a => this._link(a.getAttribute('href'), sourcePath)).find(Boolean);
++        if (!edition) throw new Error('XComic zeigt keine oeffentliche Ausgabe fuer diesen Titel.');
++        const rows = new Map();
++        const pages = [edition];
++        const seen = new Set([edition.href]);
++        // Use the first edition displayed by the site and follow its visible pagination.
++        for (let i = 0; i < pages.length; i++) {
++            const links = await this._dom(pages[i], 'a[href^="/chapter/"], a[href^="/source/"]');
++            for (const anchor of links) {
++                const href = anchor.getAttribute('href');
++                const chapter = this._link(href, chapterPath);
++                if (chapter && anchor.textContent.trim())
++                    rows.set(chapter.pathname, { id: chapter.pathname, title: anchor.textContent.trim() });
++                const page = this._link(href, sourcePath);
++                if (page?.pathname === edition.pathname && /^\?page=(?:[2-9]|[1-9]\d+)$/.test(page.search) &&
++                    !seen.has(page.href) && pages.length < 25) {
++                    seen.add(page.href);
++                    pages.push(page);
++                }
++            }
++        }
++        return [...rows.values()];
++    }
++
++    async _getPages(chapter) {
++        const url = this._link(chapter.id, chapterPath);
++        if (!url) throw new Error('Ungueltige XComic-Kapiteladresse.');
++        const scripts = await this._dom(url, 'script[type="qwik/state"]');
++        for (const script of scripts) {
++            // The website publishes a literal Qwik JSON image list with the chapter.
++            // Read only that array; never run scripts or decode access tokens.
++            const stack = [JSON.parse(script.textContent)];
++            while (stack.length) {
++                const list = stack.pop();
++                if (!Array.isArray(list)) continue;
++                for (let i = 0; i < list.length; i++) {
++                    if (Array.isArray(list[i])) stack.push(list[i]);
++                    if (list[i] !== 'imageUrls' || list[i + 1] !== 4 || !Array.isArray(list[i + 2])) continue;
++                    const rows = list[i + 2];
++                    if (!rows.length || rows.length % 2 !== 0 || rows.length > 600) break;
++                    const images = [];
++                    for (let j = 0; j < rows.length; j += 2) {
++                        if (rows[j] !== 0 || typeof rows[j + 1] !== 'string')
++                            throw new Error('Unbekannte XComic-Bildliste.');
++                        const image = new URL(rows[j + 1], url);
++                        if (image.protocol !== 'https:' || image.username || image.password || image.port ||
++                            !(image.origin === this.url || imageHost.test(image.hostname)) ||
++                            !image.pathname.startsWith('/_f/') || !/\.(?:png|jpe?g|webp)$/i.test(image.pathname))
++                            throw new Error('Unerwartete XComic-Bildadresse.');
++                        images.push(image.href);
++                    }
++                    return images;
++                }
++            }
++        }
++        throw new Error('Keine oeffentlichen XComic-Seiten gefunden.');
++    }
++}

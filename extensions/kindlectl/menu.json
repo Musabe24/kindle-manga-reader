@@ -1,0 +1,10 @@
+{
+    "items": [
+        {
+            "name": "Kindle Development",
+            "action": "/bin/sh",
+            "params": "/mnt/us/extensions/kindlectl/panel.sh",
+            "status": false
+        }
+    ]
+}

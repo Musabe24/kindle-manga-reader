@@ -1,0 +1,9 @@
+--- a/connectors/templates/WordPressMadaraNovel.mjs
++++ b/connectors/templates/WordPressMadaraNovel.mjs
+@@ -8 +8 @@
+-        this.novelContentQuery = 'div.reading-content div[class^="text-"';
++        this.novelContentQuery = 'div.reading-content div[class^="text-"]';
+@@ -23,0 +24,3 @@
++        if (typeof Engine.Settings.NovelColorProfile !== 'function') {
++            throw new Error('Textkapitel dieser Quelle brauchen einen interaktiven Browser.');
++        }
