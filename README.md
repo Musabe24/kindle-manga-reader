@@ -168,9 +168,10 @@ steht in `extensions/kindlemanga/config.xml` und im Startprotokoll.
 Dieses Repository enthält zunächst den Quellcode, keine installierbaren
 GitHub-Releases.
 
-Für Updates ohne USB gibt es den
-[Entwurf für ein separates KUAL-Paket-Add-on](docs/kual-package-format.md).
-Das Add-on ist noch nicht implementiert.
+Updates ohne USB sind im separaten Projekt
+[Kindle Package Installer](https://github.com/Musabe24/kindle-package-installer)
+vorgesehen. Dort liegen der Installer, das Paketformat und die
+Entwicklungsanleitung. Signierte Reader-Releases sind noch nicht verfügbar.
 
 Die C-Oberflächen liegen unter `src/`, der lokale HakuNeko-Dienst
 unter `hakuneko/`. Die KUAL-Launcher liegen unter `extensions/`.
