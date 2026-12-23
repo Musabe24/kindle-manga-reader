@@ -168,9 +168,10 @@ steht in `extensions/kindlemanga/config.xml` und im Startprotokoll.
 Dieses Repository enthält zunächst den Quellcode, keine installierbaren
 GitHub-Releases.
 
-Für Updates ohne USB gibt es den
-[Entwurf für ein separates KUAL-Paket-Add-on](docs/kual-package-format.md).
-Das Add-on ist noch nicht implementiert.
+Für Updates ohne USB gibt es ein separates
+[KUAL-Paket-Add-on mit signierten GitHub Releases](docs/kual-package-format.md).
+Der Code kann für einen Gerätetest gebaut werden; signierte Release-Pakete
+stehen noch nicht bereit.
 
 Die C-Oberflächen liegen unter `src/`, der lokale HakuNeko-Dienst
 unter `hakuneko/`. Die KUAL-Launcher liegen unter `extensions/`.

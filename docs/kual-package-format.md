@@ -1,7 +1,8 @@
 # KUAL Package Installer: Format 1 (Entwurf)
 
-**Status:** Vorschlag. Es gibt noch keinen Installer, Release-Feed oder
-automatischen Update-Kanal. Voraussetzung ist ein bereits funktionierendes KUAL.
+**Status:** Die erste Installer-Version ist im Quellcode umgesetzt; noch
+keine Gerätefreigabe und keine veröffentlichten Update-Pakete. Voraussetzung
+ist ein bereits funktionierendes KUAL.
 
 ## Entscheidung
 
@@ -96,3 +97,58 @@ vollständig mit bereitgestellt werden.
 
 Referenzen: [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
 [Minisign](https://github.com/jedisct1/minisign).
+
+## Implementierter Stand (0.1.0, noch kein Release)
+
+Der separate KUAL-Eintrag **Manga Reader Updates** zeigt die installierte
+Version, bietet getrennte Stable-/Beta-Suchen und verlangt nach geprüfter
+Versionsvorschau eine zweite, ausdrückliche Bestätigung. Solange ein
+Download läuft, kann er abgebrochen werden. Die kurze abschließende
+Umschaltung wird nicht mitten im Dateitausch unterbrochen. Der lokale
+Starttest initialisiert PDFium und startet den gebündelten HakuNeko-Dienst
+mit einem temporären, leeren Datenordner. Scheitert er, stellt der Installer
+den vorherigen Stand wieder her. Ein Bild- oder Touch-Test auf dem
+physischen Kindle gehört nicht zu diesem Starttest.
+
+### Add-on zum Test bauen
+
+Voraussetzungen: der bestehende ARM-Build des Readers (kompatible
+Laufzeitbibliotheken und FBInk), Go und der ARM-Hard-Float-Compiler.
+
+```sh
+(cd installer && go test ./... && go vet ./...)
+PUBLISHER_KEY=/pfad/zum/oeffentlichen/minisign.pub ./build-package-installer.sh
+```
+
+Der Befehl erzeugt `build/kindle-package-installer-0.1.0.tar.gz`.
+Der Ordner `kindlepackages/` aus diesem Archiv wird bei der Ersteinrichtung
+in `extensions/` des Kindle kopiert. Ein Build ohne `PUBLISHER_KEY` kann
+keine Downloads installieren. Der Key ist der vorab vertrauenswürdig
+übergebene öffentliche Ed25519-Minisign-Schlüssel. Wenn die Zertifikate auf
+dem Kindle nicht ausreichen, kann beim Erstellen ein gepflegtes CA-Bundle
+über `CA_BUNDLE` beigelegt werden; die TLS-Prüfung bleibt immer an.
+
+### Release-Dateien vorbereiten
+
+Nach dem Reader- und HakuNeko-Build (kein Upload durch diese Befehle):
+
+```sh
+python3 installer/pack-release.py build/kual-release --firmware 5.18.1
+manifest=$(find build/kual-release -name '*.json' -print)
+minisign -S -s /pfad/zum/privaten/minisign.key -m "$manifest"
+```
+
+Der private Schlüssel bleibt außerhalb des Repositorys und des Kindle. Ein
+neuerer Minisign-CLI-Schlüssel muss vom Typ Ed25519 sein, damit die
+eingesetzte Verifizierungsbibliothek ihn versteht. Erst nach bestandener
+Geräteprüfung und Prüfung der Auslieferungslizenzen wird ein GitHub-Release
+mit den drei Dateien veröffentlicht. Ein Beta-Tag muss in GitHub ausdrücklich
+als Pre-Release markiert werden. Weitere Pakettypen benötigen eigene
+freigegebene Kompatibilitäts- und Installationsregeln; ein fremdes
+Repository kann nicht per URL hinzugefügt werden.
+
+Bei einem Stromausfall während der Umschaltung erneut **Manga Reader
+Updates** aus KUAL öffnen, bevor ein anderer Installer benutzt wird.
+Der vorherige Stand und temporäre Daten liegen außerhalb des
+KUAL-Erweiterungsordners in `kindlemanga-updater/`. Weder `documents/` noch
+`kindlemanga/` werden vom Installer ersetzt.

@@ -1,6 +1,8 @@
 #include "fbink.h"
 #include "touch.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <poll.h>
 
 int fbink_open(void) { return 100; }
 int fbink_close(int fb) { (void)fb; return 0; }
@@ -38,6 +40,7 @@ int fbink_refresh(int fb, uint32_t top, uint32_t left, uint32_t w, uint32_t h,
 {
     (void)fb;
     printf("REFRESH %u %u %u %u %d\n", top, left, w, h, config->is_flashing);
+    fflush(stdout);
     return 0;
 }
 int touch_open(Touch *touch) { (void)touch; return 0; }
@@ -58,7 +61,10 @@ bool touch_read(Touch *touch, Gesture *gesture, int width, int height,
 TouchResult touch_read_timeout(Touch *touch, Gesture *gesture, int width, int height,
                                const volatile sig_atomic_t *running, int timeout_ms)
 {
-    (void)timeout_ms;
+    if (getenv("KINDLE_STUB_REAL_TIMEOUT")) {
+        struct pollfd fd = { .fd = 0, .events = POLLIN };
+        if (poll(&fd, 1, timeout_ms) == 0) return TOUCH_TIMEOUT;
+    }
     if (!touch_read(touch, gesture, width, height, running)) return TOUCH_STOP;
     if (gesture->x == -2) return TOUCH_POWER;
     return gesture->x < 0 ? TOUCH_TIMEOUT : TOUCH_GESTURE;

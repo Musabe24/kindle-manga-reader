@@ -1,0 +1,8 @@
+{
+  "items": [{
+    "name": "Manga Reader Updates",
+    "action": "/bin/sh",
+    "params": "/mnt/us/extensions/kindlepackages/panel.sh",
+    "status": false
+  }]
+}
